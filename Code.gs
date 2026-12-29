@@ -12,7 +12,7 @@
  */
 
 // หากต้องการผูกกับ Google Sheet เฉพาะเจาะจง ให้ใส่ Sheet ID ที่นี่ (ปล่อยว่างไว้หากสร้าง Script จากใน Sheet โดยตรง)
-const SHEET_ID = '';
+const SHEET_ID = '10GDZeFUOcbxF6C5dc4yrgSgB6bxV4lTdjEPo94NVHF0';
 const CACHE_KEY = 'CT_FOOTBALL_2569_STATE_V1';
 const CACHE_TTL_SEC = 120;
 
