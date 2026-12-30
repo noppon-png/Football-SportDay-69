@@ -8,17 +8,16 @@
  * 3. สร้างไฟล์ HTML ชื่อ Index (ตัว I ใหญ่) แล้ววางโค้ดจาก Index.html
  * 4. กด "ทำให้ใช้งานได้" (Deploy) > "การทำให้ใช้งานได้รายการใหม่" > เลือก "เว็บแอป"
  *    - ดำเนินการในฐานะ: ฉัน (Me)
- *    - ผู้ที่มีสิทธิ์เข้าถึง: เฉพาะบัญชีโรงเรียน (ห้ามเปิด Anyone)
+ *    - ผู้ที่มีสิทธิ์เข้าถึง: ทุกคน (Anyone)
  */
 
 // หากต้องการผูกกับ Google Sheet เฉพาะเจาะจง ให้ใส่ Sheet ID ที่นี่ (ปล่อยว่างไว้หากสร้าง Script จากใน Sheet โดยตรง)
-const SHEET_ID = '10GDZeFUOcbxF6C5dc4yrgSgB6bxV4lTdjEPo94NVHF0';
+const SHEET_ID = '';
 const CACHE_KEY = 'CT_FOOTBALL_2569_STATE_V1';
 const CACHE_TTL_SEC = 120;
 
-function doGet(e) {
-  const page = e && e.parameter && e.parameter.bridge === '1' ? 'Bridge' : 'Index';
-  return HtmlService.createHtmlOutputFromFile(page)
+function doGet() {
+  return HtmlService.createHtmlOutputFromFile('Index')
     .setTitle('ระบบบันทึกผลการแข่งขันกีฬาฟุตบอล กีฬาสีโรงเรียนจอมทอง 2569')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1.0')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
@@ -68,10 +67,6 @@ function ensureSheets_() {
  * อ่านข้อมูลสถานะทั้งหมดของระบบ (ใช้ CacheService เพื่อรองรับผู้เข้าชมจำนวนมาก)
  */
 function getInitialData() {
-  try { requireSchoolUser_(); const result=getInitialDataInternal_(); return result.ok ? Object.assign(result,{revision:revision_(result.state)}) : result; }
-  catch(error) { return {ok:false,error:error.message}; }
-}
-function getInitialDataInternal_() {
   const cache = CacheService.getScriptCache();
   const cached = cache.get(CACHE_KEY);
   if (cached) {
@@ -100,7 +95,9 @@ function getInitialDataInternal_() {
   const rawJson = chunks.join('');
   try {
     const parsed = JSON.parse(rawJson);
-    try { if (Utilities.newBlob(rawJson).getBytes().length < 95000) cache.put(CACHE_KEY, rawJson, CACHE_TTL_SEC); } catch (_) {}
+    if (rawJson.length < 95000) {
+      cache.put(CACHE_KEY, rawJson, CACHE_TTL_SEC);
+    }
     return { ok: true, state: parsed, source: 'sheet' };
   } catch (err) {
     return { ok: false, error: 'ไม่สามารถอ่านข้อมูล JSON จากชีตได้: ' + err.message };
@@ -110,17 +107,12 @@ function getInitialDataInternal_() {
 /**
  * บันทึกข้อมูลสถานะทั้งหมดลง Google Sheets พร้อมอัปเดตตารางสรุปที่อ่านง่าย
  */
-function saveTournamentState(stateJsonString, token, expectedRevision) {
+function saveTournamentState(stateJsonString) {
   const lock = LockService.getScriptLock();
   try {
-    requireAdmin_(token);
-    if (typeof stateJsonString !== "string" || stateJsonString.length > 5000000) throw new Error("ขนาดข้อมูลไม่ถูกต้อง");
     lock.waitLock(15000);
-    requireAdmin_(token);
     const parsed = JSON.parse(stateJsonString);
-    validateState_(parsed);
     const { stateSheet, matchSheet, playerSheet } = ensureSheets_();
-    if (revision_(readStoredState_(stateSheet)) !== expectedRevision) throw new Error("มีข้อมูลใหม่จาก Admin คนอื่น กรุณาสำรองข้อมูลและโหลดหน้าใหม่ก่อนแก้ไข");
 
     // 1. บันทึก JSON แบ่งเป็นก้อนละ 40,000 ตัวอักษร (รองรับข้อจำกัด 50,000 ตัวอักษร/เซลล์ของ Google Sheets)
     const CHUNK_SIZE = 40000;
@@ -130,10 +122,12 @@ function saveTournamentState(stateJsonString, token, expectedRevision) {
     }
 
     const oldLast = stateSheet.getLastRow();
-    // Write replacement before clearing surplus old rows; retain prior data if the new write fails.
-    CacheService.getScriptCache().remove(CACHE_KEY);
-    stateSheet.getRange(2, 1, chunkRows.length, 2).setValues(chunkRows);
-    if (oldLast > chunkRows.length + 1) stateSheet.getRange(chunkRows.length + 2, 1, oldLast - chunkRows.length - 1, 2).clearContent();
+    if (oldLast > 1) {
+      stateSheet.getRange(2, 1, oldLast - 1, 2).clearContent();
+    }
+    if (chunkRows.length > 0) {
+      stateSheet.getRange(2, 1, chunkRows.length, 2).setValues(chunkRows);
+    }
 
     // 2. อัปเดตชีต "ผลการแข่งขัน" เพื่อให้ครูเปิดดูใน Google Sheets ได้ทันที
     syncReadableSheets_(parsed, matchSheet, playerSheet);
@@ -141,13 +135,15 @@ function saveTournamentState(stateJsonString, token, expectedRevision) {
     // 3. อัปเดต Cache
     const cache = CacheService.getScriptCache();
     cache.remove(CACHE_KEY);
-    try { if (Utilities.newBlob(stateJsonString).getBytes().length < 95000) cache.put(CACHE_KEY, stateJsonString, CACHE_TTL_SEC); } catch (_) {}
+    if (stateJsonString.length < 95000) {
+      cache.put(CACHE_KEY, stateJsonString, CACHE_TTL_SEC);
+    }
 
-    return { ok: true, updatedAt: new Date().toISOString(), revision: revision_(parsed) };
+    return { ok: true, updatedAt: new Date().toISOString() };
   } catch (err) {
     return { ok: false, error: err.message };
   } finally {
-    if (lock.hasLock()) lock.releaseLock();
+    lock.releaseLock();
   }
 }
 
@@ -186,7 +182,7 @@ function syncReadableSheets_(state, matchSheet, playerSheet) {
     ]);
     const oldM = matchSheet.getLastRow();
     if (oldM > 1) matchSheet.getRange(2, 1, oldM - 1, 10).clearContent();
-    if (mRows.length > 0) matchSheet.getRange(2, 1, mRows.length, 10).setValues(mRows.map(row=>row.map(safeSheetCell_)));
+    if (mRows.length > 0) matchSheet.getRange(2, 1, mRows.length, 10).setValues(mRows);
   }
 
   // Sync Players with aggregated stats
@@ -228,83 +224,6 @@ function syncReadableSheets_(state, matchSheet, playerSheet) {
     });
     const oldP = playerSheet.getLastRow();
     if (oldP > 1) playerSheet.getRange(2, 1, oldP - 1, 14).clearContent();
-    if (pRows.length > 0) playerSheet.getRange(2, 1, pRows.length, 14).setValues(pRows.map(row=>row.map(safeSheetCell_)));
+    if (pRows.length > 0) playerSheet.getRange(2, 1, pRows.length, 14).setValues(pRows);
   }
-}
-
-/** Server-side authentication. Set FOOTBALL_ADMIN_PASSWORD in Script properties, never in code. */
-const ADMIN_PROPERTY = 'FOOTBALL_ADMIN_PASSWORD';
-const SCHOOL_DOMAIN = '@chomthong.ac.th';
-const SESSION_SECONDS = 7200;
-function requireSchoolUser_() {
-  const email = String(Session.getActiveUser().getEmail() || '').trim().toLowerCase();
-  if (!email.endsWith(SCHOOL_DOMAIN)) throw new Error('กรุณาเข้าสู่ระบบด้วยบัญชี Google ของโรงเรียนจอมทอง');
-  return email;
-}
-function digestHex_(value) {
-  return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(value), Utilities.Charset.UTF_8)
-    .map(x => ('0' + (x & 255).toString(16)).slice(-2)).join('');
-}
-function revision_(state) {
-  return state === null ? 'EMPTY' : digestHex_(JSON.stringify(state));
-}
-function secureEquals_(a, b) {
-  const x = digestHex_(a), y = digestHex_(b);
-  let mismatch = 0;
-  for (let i = 0; i < x.length; i++) mismatch |= x.charCodeAt(i) ^ y.charCodeAt(i);
-  return mismatch === 0;
-}
-function adminLogin(password) {
-  try {
-    const email = requireSchoolUser_();
-    const configured = PropertiesService.getScriptProperties().getProperty(ADMIN_PROPERTY);
-    if (!configured || configured.length < 12) return {ok:false,error:'ยังไม่ได้กำหนดรหัสผ่าน Admin บนเซิร์ฟเวอร์ (อย่างน้อย 12 ตัวอักษร)'};
-    const cache = CacheService.getScriptCache();
-    const rateKey = 'FB_LOGIN_' + digestHex_(email);
-    const lock = LockService.getScriptLock();
-    lock.waitLock(5000);
-    try {
-      const attempts = Number(cache.get(rateKey) || '0');
-      if (attempts >= 5) return {ok:false,error:'ลองรหัสผ่านผิดหลายครั้ง กรุณารอ 5 นาที'};
-      if (typeof password !== 'string' || password.length > 256 || !secureEquals_(password, configured)) {
-        cache.put(rateKey, String(attempts + 1), 300);
-        return {ok:false,error:'รหัสผ่านไม่ถูกต้อง'};
-      }
-      cache.remove(rateKey);
-      const token = Utilities.getUuid() + Utilities.getUuid();
-      cache.put('FB_ADMIN_' + digestHex_(token), email + ':' + digestHex_(configured), SESSION_SECONDS);
-      return {ok:true,token};
-    } finally { lock.releaseLock(); }
-  } catch(error) { return {ok:false,error:error.message}; }
-}
-function requireAdmin_(token) {
-  const email = requireSchoolUser_();
-  if (typeof token !== 'string' || token.length !== 72) throw new Error('กรุณาเข้าสู่ระบบ Admin ใหม่');
-  const configured = PropertiesService.getScriptProperties().getProperty(ADMIN_PROPERTY);
-  if (!configured) throw new Error('ยังไม่ได้ตั้งรหัสผ่าน Admin');
-  const current = CacheService.getScriptCache().get('FB_ADMIN_' + digestHex_(token));
-  if (current !== email + ':' + digestHex_(configured)) throw new Error('สิทธิ์ Admin หมดอายุ กรุณาเข้าสู่ระบบใหม่');
-}
-function adminLogout(token) {
-  try { requireAdmin_(token); CacheService.getScriptCache().remove('FB_ADMIN_' + digestHex_(token)); return {ok:true}; }
-  catch(error) { return {ok:false,error:error.message}; }
-}
-function readStoredState_(stateSheet) {
-  const lastRow = stateSheet.getLastRow();
-  if (lastRow < 2) return null;
-  const rows = stateSheet.getRange(2, 1, lastRow - 1, 2).getValues();
-  const raw = rows.filter(r => /^STATE_\d+$/.test(String(r[0])))
-    .sort((a,b)=>Number(String(a[0]).slice(6))-Number(String(b[0]).slice(6)))
-    .map(r=>String(r[1] || '')).join('');
-  return raw ? JSON.parse(raw) : null;
-}
-function validateState_(s) {
-  if (!s || !Array.isArray(s.matches) || s.matches.length !== 12 || !Array.isArray(s.players) || s.players.length > 5000)
-    throw new Error('โครงสร้างข้อมูลการแข่งขันไม่ถูกต้อง');
-  const ids = s.matches.map(m=>Number(m && m.id)).sort((a,b)=>a-b);
-  if (ids.some((id,i)=>id!==i+1)) throw new Error('หมายเลขคู่แข่งขันไม่ถูกต้อง');
-  if (s.players.some(p=>!p || typeof p.id !== 'string' || typeof p.fullName !== 'string')) throw new Error('ข้อมูลนักกีฬาไม่ถูกต้อง');
-}
-function safeSheetCell_(value) {
-  return typeof value === 'string' && /^[=+@-]/.test(value) ? "'" + value : value;
 }

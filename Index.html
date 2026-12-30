@@ -587,6 +587,28 @@
         </div>
       </div>
 
+      <!-- Google Apps Script / GitHub Pages Connection Box -->
+      <div class="glass-card rounded-2xl p-5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="font-display text-base font-bold text-slate-900 flex items-center gap-2">
+              <i data-lucide="cloud" class="h-4 w-4 text-emerald-600"></i> เชื่อมต่อ Google Apps Script (สำหรับ GitHub Pages)
+            </h3>
+            <p class="text-xs text-slate-500">วาง Web App URL จาก Google Apps Script ที่นี่ (ระบบจะตัด /a/macros/chomthong.ac.th/ ออกให้อัตโนมัติเพื่อไม่ให้ติดหน้า Login)</p>
+          </div>
+          <span id="adminApiStatusBadge" class="rounded-full border border-slate-200 bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">โหมดในเครื่อง (Local)</span>
+        </div>
+        <div class="flex flex-col sm:flex-row gap-2">
+          <input id="adminGasUrlInput" type="url" placeholder="https://script.google.com/macros/s/AKfycb.../exec" class="flex-1 rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2 text-xs sm:text-sm text-slate-900 focus:border-emerald-500 focus:bg-white focus:outline-none" />
+          <button id="adminSaveGasUrlBtn" type="button" class="rounded-xl bg-emerald-600 px-4 py-2 text-xs sm:text-sm font-bold text-white hover:bg-emerald-500 transition-all shrink-0">
+            บันทึกและทดสอบการเชื่อมต่อ
+          </button>
+          <button id="adminSyncNowBtn" type="button" class="rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs sm:text-sm font-semibold text-emerald-800 hover:bg-emerald-100 transition-all shrink-0">
+            ซิงค์ข้อมูลตอนนี้
+          </button>
+        </div>
+      </div>
+
       <!-- Admin Quick Tools -->
       <div class="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
         <div class="glass-card rounded-2xl p-5 flex flex-col justify-between gap-3">
@@ -1184,8 +1206,88 @@
 
       let houseChartInstance = null;
 
-      // ---------- Persistence (Dual Mode: Google Apps Script + LocalStorage) ----------
+      // ---------- Persistence (Triple Mode: GAS Native / GitHub Pages Fetch API / LocalStorage) ----------
+      // สำหรับ GitHub Pages: วางลิงก์ Web App URL จาก Google Apps Script ด้านล่าง (ต้อง Deploy แบบ "ทุกคน / Anyone")
+      const DEFAULT_GAS_WEBAPP_URL = '';
+      const GAS_URL_STORAGE_KEY = 'ct_sportsday_football_2569_gas_url';
       const IS_GAS_ENV = typeof google !== 'undefined' && google.script && google.script.run;
+
+      function normalizeGasUrl(url) {
+        const trimmed = String(url || '').trim();
+        if (!trimmed) return '';
+        // ตัด /a/macros/<domain>/s/ ออกเป็น /macros/s/ เพื่อไม่ให้ติดหน้า Login ของ Google Workspace
+        return trimmed.replace(/\/a\/macros\/[^/]+\/s\//i, '/macros/s/');
+      }
+
+      function getGasApiUrl() {
+        try {
+          const saved = localStorage.getItem(GAS_URL_STORAGE_KEY);
+          if (saved && saved.trim()) return normalizeGasUrl(saved);
+        } catch (e) {}
+        return normalizeGasUrl(DEFAULT_GAS_WEBAPP_URL);
+      }
+
+      function updateConnectionBadges(status, text) {
+        const heroBadge = document.getElementById('cloudSyncBadge');
+        const adminBadge = document.getElementById('adminApiStatusBadge');
+        if (heroBadge) {
+          heroBadge.classList.remove('hidden');
+          if (status === 'connected') {
+            heroBadge.className = 'inline-flex items-center gap-1.5 rounded-full bg-emerald-400/25 border border-emerald-200/50 px-3 py-1 text-xs font-semibold text-emerald-100 backdrop-blur-md';
+            heroBadge.textContent = '☁️ ' + (text || 'เชื่อมต่อ Google Sheets แล้ว');
+          } else if (status === 'error') {
+            heroBadge.className = 'inline-flex items-center gap-1.5 rounded-full bg-rose-500/80 border border-rose-200/60 px-3 py-1 text-xs font-semibold text-white backdrop-blur-md';
+            heroBadge.textContent = '⚠️ ' + (text || 'เชื่อมต่อ Google Sheets ไม่สำเร็จ');
+          } else {
+            heroBadge.classList.add('hidden');
+          }
+        }
+        if (adminBadge) {
+          if (status === 'connected') {
+            adminBadge.className = 'rounded-full border border-emerald-300 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800';
+            adminBadge.textContent = text || 'เชื่อมต่อ Google Sheets แล้ว';
+          } else if (status === 'error') {
+            adminBadge.className = 'rounded-full border border-rose-300 bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-800';
+            adminBadge.textContent = text || 'เชื่อมต่อไม่สำเร็จ (ตรวจสอบสิทธิ์ Anyone)';
+          } else {
+            adminBadge.className = 'rounded-full border border-slate-200 bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600';
+            adminBadge.textContent = 'โหมดในเครื่อง (Local)';
+          }
+        }
+      }
+
+      async function fetchStateFromGasApi(silent = false) {
+        const apiUrl = getGasApiUrl();
+        if (!apiUrl) {
+          updateConnectionBadges('local');
+          return false;
+        }
+        try {
+          const sep = apiUrl.includes('?') ? '&' : '?';
+          const res = await fetch(`${apiUrl}${sep}action=getData&t=${Date.now()}`, {
+            method: 'GET',
+            redirect: 'follow'
+          });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const data = await res.json();
+          if (data && data.ok) {
+            if (data.state && Array.isArray(data.state.matches) && data.state.matches.length === 12) {
+              state.matches = data.state.matches;
+              state.players = Array.isArray(data.state.players) ? data.state.players : [];
+              try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
+            }
+            updateConnectionBadges('connected', 'เชื่อมต่อ Google Sheets แล้ว');
+            renderAll();
+            if (!silent) showToast('ซิงค์ข้อมูลจาก Google Sheets สำเร็จ');
+            return true;
+          }
+          throw new Error(data && data.error ? data.error : 'Invalid response');
+        } catch (err) {
+          updateConnectionBadges('error', 'เชื่อมต่อ Google Sheets ไม่สำเร็จ');
+          if (!silent) showToast('เชื่อมต่อไม่ได้: ตรวจสอบว่า Deploy สิทธิ์เป็น "ทุกคน (Anyone)" และใช้ URL แบบ /macros/s/.../exec', 'error');
+          return false;
+        }
+      }
 
       function loadState() {
         try {
@@ -1201,9 +1303,11 @@
           // Ignore storage errors
         }
 
+        const urlInput = document.getElementById('adminGasUrlInput');
+        if (urlInput) urlInput.value = getGasApiUrl();
+
         if (IS_GAS_ENV) {
-          const syncBadge = document.getElementById('cloudSyncBadge');
-          if (syncBadge) syncBadge.classList.remove('hidden');
+          updateConnectionBadges('connected', 'เชื่อมต่อ Google Sheets (Apps Script)');
           google.script.run
             .withSuccessHandler(res => {
               if (res && res.ok && res.state && Array.isArray(res.state.matches) && res.state.matches.length === 12) {
@@ -1217,6 +1321,8 @@
               showToast('ไม่สามารถซิงค์ข้อมูลจาก Google Sheets ได้ ใช้ข้อมูลในเครื่องชั่วคราว', 'warn');
             })
             .getInitialData();
+        } else if (getGasApiUrl()) {
+          fetchStateFromGasApi(true);
         }
       }
 
@@ -1238,6 +1344,27 @@
               showToast('เชื่อมต่อ Google Sheets ไม่สำเร็จ: ' + (err && err.message ? err.message : ''), 'error');
             })
             .saveTournamentState(serialized);
+        } else {
+          const apiUrl = getGasApiUrl();
+          if (apiUrl) {
+            fetch(apiUrl, {
+              method: 'POST',
+              redirect: 'follow',
+              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              body: JSON.stringify({ action: 'saveState', state: serialized })
+            })
+              .then(r => r.json())
+              .then(res => {
+                if (res && res.ok) {
+                  updateConnectionBadges('connected', 'บันทึก Google Sheets แล้ว');
+                } else {
+                  showToast('บันทึก Google Sheets ไม่สำเร็จ: ' + (res && res.error ? res.error : ''), 'error');
+                }
+              })
+              .catch(() => {
+                showToast('ส่งข้อมูลไป Google Sheets ไม่สำเร็จ (บันทึกไว้ในเครื่องแล้ว)', 'warn');
+              });
+          }
         }
       }
 
@@ -3252,6 +3379,34 @@
         });
 
         // Admin Panel Actions
+        document.getElementById('adminSaveGasUrlBtn').addEventListener('click', async () => {
+          const rawUrl = document.getElementById('adminGasUrlInput').value;
+          const cleanUrl = normalizeGasUrl(rawUrl);
+          document.getElementById('adminGasUrlInput').value = cleanUrl;
+          try {
+            if (cleanUrl) localStorage.setItem(GAS_URL_STORAGE_KEY, cleanUrl);
+            else localStorage.removeItem(GAS_URL_STORAGE_KEY);
+          } catch (e) {}
+          if (!cleanUrl) {
+            updateConnectionBadges('local');
+            showToast('ล้าง URL แล้ว ระบบกลับไปใช้โหมดบันทึกในเครื่อง');
+            return;
+          }
+          showToast('กำลังทดสอบการเชื่อมต่อ Google Apps Script...');
+          await fetchStateFromGasApi(false);
+        });
+
+        document.getElementById('adminSyncNowBtn').addEventListener('click', async () => {
+          if (IS_GAS_ENV) {
+            loadState();
+            showToast('รีเฟรชข้อมูลจาก Google Sheets แล้ว');
+          } else if (getGasApiUrl()) {
+            await fetchStateFromGasApi(false);
+          } else {
+            showToast('ยังไม่ได้ใส่ลิงก์ Web App URL ด้านบน', 'warn');
+          }
+        });
+
         document.getElementById('adminSeedRosterBtn').addEventListener('click', () => {
           openConfirm(
             'สร้างรายชื่อนักกีฬาจำลอง',
